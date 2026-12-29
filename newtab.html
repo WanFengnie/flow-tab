@@ -267,9 +267,10 @@
     </div>
 
     <div class="settings-switch-row">
-      <span>搜索联想与历史记录</span>
-      <input type="checkbox" id="searchSuggestionsSwitch" checked style="cursor: pointer; transform: scale(1.15);">
+      <label for="searchSuggestionsSwitch">搜索联想与历史记录</label>
+      <input type="checkbox" id="searchSuggestionsSwitch" aria-describedby="suggestionInfo" checked style="cursor: pointer; transform: scale(1.15);">
     </div>
+    <div id="suggestionInfo">开启后，当前选用的 Google、百度或必应会收到输入内容，GitHub 和自定义引擎只显示本地历史</div>
 
     <div class="settings-switch-row">
       <span>暗黑深色模式</span>

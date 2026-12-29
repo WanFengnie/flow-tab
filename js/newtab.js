@@ -252,22 +252,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   const searchSuggestionsSwitch = document.getElementById('searchSuggestionsSwitch');
 
   let searchHistory = [];
-  let enableSearchSuggestions = true;
+  let enableSearchSuggestions = (await StorageService.get('enable_search_suggestions', true)) !== false;
   let currentSuggestions = [];
   let selectedSuggestionIndex = -1;
   let suggestDebounceTimer = null;
+  let suggestController = null;
+  let suggestionRevision = 0;
 
   StorageService.get('search_history', []).then(h => {
     searchHistory = Array.isArray(h) ? h : [];
   });
-  StorageService.get('enable_search_suggestions', true).then(enabled => {
-    enableSearchSuggestions = enabled !== false;
-    if (searchSuggestionsSwitch) {
-      searchSuggestionsSwitch.checked = enableSearchSuggestions;
-    }
-  });
-
   if (searchSuggestionsSwitch) {
+    searchSuggestionsSwitch.checked = enableSearchSuggestions;
     searchSuggestionsSwitch.addEventListener('change', () => {
       enableSearchSuggestions = searchSuggestionsSwitch.checked;
       StorageService.set('enable_search_suggestions', enableSearchSuggestions);
@@ -302,17 +298,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     let url = '';
     if (engineKey === 'baidu') {
       url = `https://suggestion.baidu.com/su?wd=${q}&action=opensearch&ie=utf-8`;
-    } else if (engineKey === 'bing' || engineKey === 'custom') {
+    } else if (engineKey === 'bing') {
       url = `https://api.bing.com/osjson.aspx?query=${q}`;
-    } else {
+    } else if (engineKey === 'google') {
       url = `https://suggestqueries.google.com/complete/search?client=chrome&q=${q}`;
+    } else {
+      return [];
     }
 
+    const controller = new AbortController();
+    suggestController = controller;
+    const timeout = setTimeout(() => controller.abort(), 1200);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1200);
       const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeout);
       if (!res.ok) return [];
       const data = await res.json();
       if (Array.isArray(data) && Array.isArray(data[1])) {
@@ -321,10 +319,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       return [];
     } catch (err) {
       return [];
+    } finally {
+      clearTimeout(timeout);
+      if (suggestController === controller) suggestController = null;
     }
   }
 
+  function cancelSuggestions() {
+    suggestionRevision++;
+    clearTimeout(suggestDebounceTimer);
+    if (suggestController) suggestController.abort();
+    suggestController = null;
+  }
+
   function hideSuggestions() {
+    cancelSuggestions();
     if (searchSuggestionsPopover) {
       searchSuggestionsPopover.classList.add('hidden');
     }
@@ -341,6 +350,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function updateSuggestionsView() {
+    cancelSuggestions();
     if (!enableSearchSuggestions) {
       hideSuggestions();
       return;
@@ -353,7 +363,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 输入框为空时，若有历史记录则展示
     if (val === '') {
-      clearTimeout(suggestDebounceTimer);
       if (searchHistory.length === 0) {
         hideSuggestions();
         return;
@@ -368,10 +377,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 输入框有文字时：本地历史过滤 + 防抖网络联想
     const matchedHistory = searchHistory.filter(h => h.toLowerCase().includes(val.toLowerCase())).slice(0, 3);
-    clearTimeout(suggestDebounceTimer);
+    const revision = suggestionRevision;
+    const engine = currentActiveEngine;
+    const stillCurrent = () => revision === suggestionRevision && enableSearchSuggestions &&
+      engine === currentActiveEngine && val === mainInput.value.trim();
     suggestDebounceTimer = setTimeout(async () => {
-      if (!mainInput.value.trim() || mainInput.value.trim().startsWith('/')) return;
-      const remoteKeywords = await fetchEngineSuggestions(val, currentActiveEngine);
+      if (!stillCurrent()) return;
+      const remoteKeywords = await fetchEngineSuggestions(val, engine);
+      if (!stillCurrent()) return;
       const filteredRemote = remoteKeywords.filter(r => !matchedHistory.includes(r)).slice(0, 6);
 
       currentSuggestions = [
@@ -381,7 +394,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       selectedSuggestionIndex = -1;
       if (suggestionsHeaderTitle) {
-        suggestionsHeaderTitle.textContent = matchedHistory.length > 0 ? '历史与搜索建议' : '搜索引擎联想';
+        suggestionsHeaderTitle.textContent = matchedHistory.length > 0
+          ? (filteredRemote.length ? '历史与搜索建议' : '搜索历史') : '搜索引擎联想';
       }
 
       if (currentSuggestions.length > 0) {
@@ -687,6 +701,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 7. 引擎切换下拉菜单与多自定义引擎管理
   function selectEngine(engineKey) {
+    hideSuggestions();
     updateEngineDisplay(engineKey);
     ThemeManager.defaultEngine = engineKey;
     StorageService.set('default_engine', engineKey);

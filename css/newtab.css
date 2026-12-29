@@ -1138,6 +1138,8 @@ body {
   bottom: 80px;
   right: 24px;
   width: 320px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
@@ -1150,6 +1152,13 @@ body {
   flex-direction: column;
   gap: 16px;
   animation: popoverIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#suggestionInfo {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: -8px;
 }
 
 .settings-group-title {
