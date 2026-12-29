@@ -260,18 +260,18 @@ const ThemeManager = {
   currentMode: 'light',
   defaultEngine: 'google',
 
-  async init() {
-    let savedAccent = await StorageService.get('theme_accent', '#ff6e26');
+  init(settings) {
+    let savedAccent = settings.theme_accent;
     if (PRESET_MAP[savedAccent]) {
       savedAccent = PRESET_MAP[savedAccent];
     }
     this.currentAccent = savedAccent || '#ff6e26';
-    this.currentMode = await StorageService.get('theme_mode', 'light');
-    this.defaultEngine = await StorageService.get('default_engine', 'google');
+    this.currentMode = settings.theme_mode || 'light';
+    this.defaultEngine = settings.default_engine || 'google';
 
     InteractiveColorPicker.init();
-    this.applyMode(this.currentMode);
-    this.applyAccent(this.currentAccent, false, true);
+    this.applyMode(this.currentMode, false);
+    InteractiveColorPicker.syncFromHex(this.currentAccent);
   },
 
   applyAccent(colorValue, persist = true, syncPicker = true) {
@@ -336,14 +336,14 @@ const ThemeManager = {
     }
   },
 
-  applyMode(mode) {
+  applyMode(mode, persist = true) {
     this.currentMode = mode;
     if (mode === 'dark') {
       document.documentElement.setAttribute('data-theme-mode', 'dark');
     } else {
       document.documentElement.removeAttribute('data-theme-mode');
     }
-    StorageService.set('theme_mode', mode);
+    if (persist) StorageService.set('theme_mode', mode);
 
     // 模式切换时自动根据深浅对比度重算当前主题色的微光与透明度变量
     if (this.currentAccent) {

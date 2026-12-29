@@ -1,7 +1,35 @@
 // Flow Tab 主逻辑控制器
 document.addEventListener('DOMContentLoaded', async () => {
   // 1. 初始化主题与偏好设置
-  await ThemeManager.init();
+  const settings = await StorageService.read([
+    'theme_accent', 'theme_mode', 'default_engine', 'custom_engines', 'custom_shortcuts',
+    'custom_engine_url', 'custom_engine_name', 'search_history', 'enable_search_suggestions',
+    'enable_online_suggestions', 'enable_search_history', 'shortcut_mode'
+  ]).catch(error => {
+    console.warn('Storage read error:', error);
+    return { enable_search_suggestions: false };
+  });
+  ThemeManager.init(settings);
+
+  function moveItem(items, sourceId, targetId) {
+    const from = items.findIndex(item => item.id === sourceId);
+    const to = items.findIndex(item => item.id === targetId);
+    if (from !== -1 && to !== -1) {
+      const [moved] = items.splice(from, 1);
+      items.splice(to, 0, moved);
+    }
+    return items;
+  }
+
+  function saveItem(key, item, editing) {
+    return StorageService.updateList(key, items => editing
+      ? items.map(existing => existing.id === item.id ? item : existing)
+      : [...items, item]);
+  }
+
+  function isComposing(event) {
+    return event.isComposing || event.keyCode === 229;
+  }
 
   // 2. DOM 元素缓存
   const mainInput = document.getElementById('mainInput');
@@ -37,20 +65,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   let editingEngineId = null;
 
   // 自定义搜索引擎列表持久化数据与平滑迁移
-  let customEngines = await StorageService.get('custom_engines', []);
-  if (!Array.isArray(customEngines) || customEngines.length === 0) {
-    const legacyUrl = await StorageService.get('custom_engine_url', '');
-    const legacyName = await StorageService.get('custom_engine_name', '自定义');
-    if (legacyUrl) {
-      customEngines = [{
-        id: 'ce_' + Date.now(),
-        name: legacyName || '自定义',
-        url: legacyUrl
-      }];
-      await StorageService.set('custom_engines', customEngines);
-    } else {
-      customEngines = [];
-    }
+  let customEngines = Array.isArray(settings.custom_engines) ? settings.custom_engines : [];
+  if (settings.custom_engines === undefined && settings.custom_engine_url) {
+    customEngines = await StorageService.updateList('custom_engines', items => items.length ? items : [{
+      id: 'custom', name: settings.custom_engine_name || '自定义', url: settings.custom_engine_url
+    }]);
   }
 
   // 辅助函数：根据模板动态拼接自定义搜索地址
@@ -104,6 +123,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function updateEngineDisplay(engineKey) {
+    const previous = currentActiveEngine;
     currentActiveEngine = engineKey;
     const customItem = customEngines.find(c => c.id === engineKey);
     if (customItem) {
@@ -113,6 +133,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else {
       engineChipName.textContent = 'Google';
       currentActiveEngine = 'google';
+    }
+
+    if (previous !== currentActiveEngine && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      engineChipName.getAnimations().forEach(animation => animation.cancel());
+      engineChipName.animate([
+        { opacity: 0.4, transform: 'translateY(3px)' },
+        { opacity: 1, transform: 'translateY(0)' }
+      ], { duration: 150, easing: 'ease-out' });
     }
 
     // 同步基础 4 选项激活态
@@ -159,7 +187,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
             </svg>
           </span>
-          <span class="custom-engine-name-text" title="${item.name}">${item.name}</span>
+          <span class="custom-engine-name-text"></span>
         </div>
         <div class="custom-engine-actions-right">
           <button type="button" class="custom-engine-edit-btn" title="编辑" aria-label="编辑">
@@ -171,6 +199,9 @@ document.addEventListener('DOMContentLoaded', async () => {
           <button type="button" class="custom-engine-del-btn" title="删除" aria-label="删除">✕</button>
         </div>
       `;
+      const nameEl = div.querySelector('.custom-engine-name-text');
+      nameEl.textContent = item.name;
+      nameEl.title = item.name;
 
       div.addEventListener('click', () => {
         selectEngine(item.id);
@@ -205,14 +236,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         div.classList.remove('drag-over');
         if (!draggedEngineId || draggedEngineId === item.id) return;
 
-        const fromIndex = customEngines.findIndex(c => c.id === draggedEngineId);
-        const toIndex = customEngines.findIndex(c => c.id === item.id);
-        if (fromIndex !== -1 && toIndex !== -1) {
-          const [moved] = customEngines.splice(fromIndex, 1);
-          customEngines.splice(toIndex, 0, moved);
-          await StorageService.set('custom_engines', customEngines);
-          renderCustomEngines();
-        }
+        const sourceId = draggedEngineId;
+        customEngines = await StorageService.updateList('custom_engines',
+          items => moveItem(items, sourceId, item.id));
+        renderCustomEngines();
       });
 
       div.addEventListener('dragend', () => {
@@ -251,169 +278,182 @@ document.addEventListener('DOMContentLoaded', async () => {
   const suggestionsHeaderTitle = document.getElementById('suggestionsHeaderTitle');
   const searchSuggestionsSwitch = document.getElementById('searchSuggestionsSwitch');
 
-  let searchHistory = [];
-  let enableSearchSuggestions = (await StorageService.get('enable_search_suggestions', true)) !== false;
+  const searchHistorySwitch = document.getElementById('searchHistorySwitch');
+  // 旧开关只用于初始化两项偏好，之后单独保存，避免升级后重新开启联网
+  const legacyEnabled = settings.enable_search_suggestions !== false;
+  let enableSearchSuggestions = settings.enable_online_suggestions ?? legacyEnabled;
+  let enableSearchHistory = settings.enable_search_history ?? legacyEnabled;
+  let searchHistory = Array.isArray(settings.search_history) ? settings.search_history : [];
   let currentSuggestions = [];
   let selectedSuggestionIndex = -1;
   let suggestDebounceTimer = null;
-  let suggestController = null;
-  let suggestionRevision = 0;
+  let pendingRequest = null;
+  let composing = false;
 
-  StorageService.get('search_history', []).then(h => {
-    searchHistory = Array.isArray(h) ? h : [];
+  searchSuggestionsSwitch.checked = enableSearchSuggestions;
+  searchHistorySwitch.checked = enableSearchHistory;
+  searchSuggestionsSwitch.addEventListener('change', () => {
+    enableSearchSuggestions = searchSuggestionsSwitch.checked;
+    hideSuggestions();
+    StorageService.set('enable_online_suggestions', enableSearchSuggestions);
   });
-  if (searchSuggestionsSwitch) {
-    searchSuggestionsSwitch.checked = enableSearchSuggestions;
-    searchSuggestionsSwitch.addEventListener('change', () => {
-      enableSearchSuggestions = searchSuggestionsSwitch.checked;
-      StorageService.set('enable_search_suggestions', enableSearchSuggestions);
-      if (!enableSearchSuggestions) {
-        hideSuggestions();
-      }
-    });
+  searchHistorySwitch.addEventListener('change', () => {
+    enableSearchHistory = searchHistorySwitch.checked;
+    hideSuggestions();
+    StorageService.set('enable_search_history', enableSearchHistory);
+  });
+
+  async function addSearchHistoryItem(text) {
+    if (!enableSearchHistory || !text || text.startsWith('/')) return;
+    searchHistory = await StorageService.updateList('search_history', items =>
+      [text, ...items.filter(item => item !== text)].slice(0, 20));
   }
 
-  function addSearchHistoryItem(text) {
-    if (!enableSearchSuggestions) return;
-    const trimmed = text.trim();
-    if (!trimmed || trimmed.startsWith('/')) return;
-    searchHistory = searchHistory.filter(item => item !== trimmed);
-    searchHistory.unshift(trimmed);
-    if (searchHistory.length > 20) {
-      searchHistory = searchHistory.slice(0, 20);
-    }
-    StorageService.set('search_history', searchHistory);
+  async function deleteSearchHistoryItem(itemToDelete, event) {
+    event.stopPropagation();
+    cancelPendingSuggestions();
+    selectedSuggestionIndex = -1;
+    searchHistory = await StorageService.updateList('search_history', items =>
+      items.filter(item => item !== itemToDelete));
+    refreshVisibleHistory();
   }
 
-  function deleteSearchHistoryItem(itemToDelete, e) {
-    if (e) e.stopPropagation();
-    searchHistory = searchHistory.filter(item => item !== itemToDelete);
-    StorageService.set('search_history', searchHistory);
-    updateSuggestionsView();
-  }
-
-  async function fetchEngineSuggestions(query, engineKey) {
-    const q = encodeURIComponent(query.trim());
-    if (!q) return [];
-    let url = '';
-    if (engineKey === 'baidu') {
-      url = `https://suggestion.baidu.com/su?wd=${q}&action=opensearch&ie=utf-8`;
-    } else if (engineKey === 'bing') {
-      url = `https://api.bing.com/osjson.aspx?query=${q}`;
-    } else if (engineKey === 'google') {
-      url = `https://suggestqueries.google.com/complete/search?client=chrome&q=${q}`;
-    } else {
-      return [];
-    }
-
-    const controller = new AbortController();
-    suggestController = controller;
-    const timeout = setTimeout(() => controller.abort(), 1200);
+  function webAddress(text) {
+    if (!text || /\s/.test(text)) return null;
+    const explicit = /^https?:\/\//i.test(text);
+    const local = /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:]+\])(?=[:/?#]|$)/i.test(text);
+    if (!explicit && !local && !/^(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,}(?=[:/?#]|$)/u.test(text)) return null;
     try {
-      const res = await fetch(url, { signal: controller.signal });
-      if (!res.ok) return [];
-      const data = await res.json();
-      if (Array.isArray(data) && Array.isArray(data[1])) {
-        return data[1].slice(0, 8);
-      }
-      return [];
-    } catch (err) {
-      return [];
-    } finally {
-      clearTimeout(timeout);
-      if (suggestController === controller) suggestController = null;
+      const url = new URL(explicit ? text : (local ? 'http://' : 'https://') + text);
+      return url.href;
+    } catch {
+      return null;
     }
   }
 
-  function cancelSuggestions() {
-    suggestionRevision++;
+  function suggestionUrl(query) {
+    // 只使用当前引擎自己的联想服务，网址和局域网地址不参与联想
+    if (!enableSearchSuggestions || webAddress(query) ||
+        /^(?:https?:|localhost\b|\d{1,3}\.\d{1,3}\.|\[)|@/i.test(query)) return null;
+    const q = encodeURIComponent(query);
+    switch (currentActiveEngine) {
+      case 'baidu': return 'https://suggestion.baidu.com/su?wd=' + q + '&action=opensearch&ie=utf-8';
+      case 'bing': return 'https://api.bing.com/osjson.aspx?query=' + q;
+      case 'google': return 'https://suggestqueries.google.com/complete/search?client=chrome&q=' + q;
+      default: return null;
+    }
+  }
+
+  function cancelPendingSuggestions() {
     clearTimeout(suggestDebounceTimer);
-    if (suggestController) suggestController.abort();
-    suggestController = null;
+    pendingRequest?.abort();
+    pendingRequest = null;
   }
 
   function hideSuggestions() {
-    cancelSuggestions();
-    if (searchSuggestionsPopover) {
-      searchSuggestionsPopover.classList.add('hidden');
-    }
+    cancelPendingSuggestions();
+    suggestionsList.inert = false;
+    searchSuggestionsPopover.classList.add('hidden');
     selectedSuggestionIndex = -1;
     currentSuggestions = [];
   }
 
-  function showSuggestions() {
-    if (!searchSuggestionsPopover || currentSuggestions.length === 0 || !enableSearchSuggestions) {
-      hideSuggestions();
-      return;
-    }
-    searchSuggestionsPopover.classList.remove('hidden');
+  function displaySuggestions(history, keywords = []) {
+    const remote = keywords.filter(word => typeof word === 'string' && !history.includes(word)).slice(0, 6);
+    const next = [
+      ...history.map(text => ({ type: 'history', text })),
+      ...remote.map(text => ({ type: 'suggest', text }))
+    ];
+    if (!suggestionsList.inert && selectedSuggestionIndex === -1 && next.length === currentSuggestions.length &&
+        next.every(({ text, type }, i) => currentSuggestions[i].type === type && currentSuggestions[i].text === text)) return;
+    if (suggestionsList.inert) suggestionsList.inert = false;
+    currentSuggestions = next;
+    selectedSuggestionIndex = -1;
+    searchSuggestionsPopover.classList.toggle('hidden', !currentSuggestions.length);
+    if (!currentSuggestions.length) return;
+    const title = !remote.length ? '历史搜索记录'
+      : history.length ? '历史与搜索建议' : '搜索引擎联想';
+    if (suggestionsHeaderTitle.textContent !== title) suggestionsHeaderTitle.textContent = title;
+    renderSuggestionsList();
+    suggestionsList.scrollTop = 0;
+  }
+
+  function matchingHistory(val) {
+    if (!enableSearchHistory) return [];
+    const query = val.toLowerCase();
+    return searchHistory.filter(h => typeof h === 'string' && h.toLowerCase().includes(query)).slice(0, val ? 3 : 8);
+  }
+
+  function refreshVisibleHistory() {
+    // 其他标签页写入历史时，不重发查询，也不打断当前的键盘选择
+    if (!enableSearchHistory || searchSuggestionsPopover.classList.contains('hidden') || selectedSuggestionIndex !== -1) return;
+    const remote = currentSuggestions.filter(item => item.type === 'suggest').map(item => item.text);
+    displaySuggestions(matchingHistory(mainInput.value.trim()), remote);
   }
 
   function updateSuggestionsView() {
-    cancelSuggestions();
-    if (!enableSearchSuggestions) {
-      hideSuggestions();
-      return;
-    }
+    cancelPendingSuggestions();
     const val = mainInput.value.trim();
-    if (val.startsWith('/')) {
+    if (composing || val.startsWith('/')) {
       hideSuggestions();
       return;
     }
 
-    // 输入框为空时，若有历史记录则展示
-    if (val === '') {
-      if (searchHistory.length === 0) {
-        hideSuggestions();
-        return;
-      }
-      currentSuggestions = searchHistory.slice(0, 8).map(text => ({ type: 'history', text }));
+    const history = matchingHistory(val);
+    const url = val && suggestionUrl(val);
+    // 连续输入时保留已展开的联想面板，等待期间不能点击或提交上一轮的结果
+    if (url && !history.length && !searchSuggestionsPopover.classList.contains('hidden')) {
+      suggestionsList.inert = true;
       selectedSuggestionIndex = -1;
-      if (suggestionsHeaderTitle) suggestionsHeaderTitle.textContent = '历史搜索记录';
-      renderSuggestionsList();
-      showSuggestions();
-      return;
+      currentSuggestions = [];
+      suggestionsHeaderTitle.textContent = '搜索引擎联想';
+    } else {
+      displaySuggestions(history);
     }
+    if (!url) return;
 
-    // 输入框有文字时：本地历史过滤 + 防抖网络联想
-    const matchedHistory = searchHistory.filter(h => h.toLowerCase().includes(val.toLowerCase())).slice(0, 3);
-    const revision = suggestionRevision;
     const engine = currentActiveEngine;
-    const stillCurrent = () => revision === suggestionRevision && enableSearchSuggestions &&
-      engine === currentActiveEngine && val === mainInput.value.trim();
     suggestDebounceTimer = setTimeout(async () => {
-      if (!stillCurrent()) return;
-      const remoteKeywords = await fetchEngineSuggestions(val, engine);
-      if (!stillCurrent()) return;
-      const filteredRemote = remoteKeywords.filter(r => !matchedHistory.includes(r)).slice(0, 6);
-
-      currentSuggestions = [
-        ...matchedHistory.map(text => ({ type: 'history', text })),
-        ...filteredRemote.map(text => ({ type: 'suggest', text }))
-      ];
-
-      selectedSuggestionIndex = -1;
-      if (suggestionsHeaderTitle) {
-        suggestionsHeaderTitle.textContent = matchedHistory.length > 0
-          ? (filteredRemote.length ? '历史与搜索建议' : '搜索历史') : '搜索引擎联想';
-      }
-
-      if (currentSuggestions.length > 0) {
-        renderSuggestionsList();
-        showSuggestions();
-      } else {
-        hideSuggestions();
+      const controller = new AbortController();
+      pendingRequest = controller;
+      const timeout = setTimeout(() => controller.abort(), 1200);
+      try {
+        const res = await fetch(url, {
+          signal: controller.signal, credentials: 'omit', cache: 'no-store',
+          referrerPolicy: 'no-referrer', redirect: 'error'
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (controller.signal.aborted || engine !== currentActiveEngine || mainInput.value.trim() !== val) return;
+        if (Array.isArray(data?.[1])) displaySuggestions(matchingHistory(val), data[1]);
+      } catch {
+        // 联想超时、取消或离线时继续使用已显示的本地结果
+      } finally {
+        clearTimeout(timeout);
+        if (pendingRequest === controller) {
+          pendingRequest = null;
+          if (suggestionsList.inert) hideSuggestions();
+        }
       }
     }, 50);
   }
 
   function renderSuggestionsList() {
-    suggestionsList.innerHTML = '';
+    // 本地匹配与远程结果分两次到达，复用同一位置上类型不变的行
+    while (suggestionsList.children.length > currentSuggestions.length) {
+      suggestionsList.lastElementChild.remove();
+    }
     currentSuggestions.forEach((item, index) => {
-      const li = document.createElement('li');
-      li.className = `suggestion-item ${index === selectedSuggestionIndex ? 'selected' : ''} ${item.type === 'history' ? 'is-history' : ''}`;
-      
       const isHistory = item.type === 'history';
+      const row = suggestionsList.children[index];
+      if (row && row.classList.contains('is-history') === isHistory) {
+        row.classList.remove('selected');
+        const label = row.querySelector('.suggestion-text');
+        if (label.textContent !== item.text) label.textContent = item.text;
+        return;
+      }
+      const li = document.createElement('li');
+      li.className = isHistory ? 'suggestion-item is-history' : 'suggestion-item';
       const iconSvg = isHistory
         ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`
         : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
@@ -421,34 +461,36 @@ document.addEventListener('DOMContentLoaded', async () => {
       li.innerHTML = `
         <div class="suggestion-item-left">
           <div class="suggestion-icon">${iconSvg}</div>
-          <span class="suggestion-text">${item.text}</span>
+          <span class="suggestion-text"></span>
         </div>
         <div class="suggestion-item-right">
           ${isHistory ? `<button class="suggestion-delete-btn" title="删除此条记录" aria-label="删除记录">✕</button>` : `<span class="suggestion-type-badge">联想</span>`}
         </div>
       `;
 
-      if (isHistory) {
-        const delBtn = li.querySelector('.suggestion-delete-btn');
-        if (delBtn) {
-          delBtn.addEventListener('click', (e) => {
-            deleteSearchHistoryItem(item.text, e);
-          });
-        }
-      }
-
-      li.addEventListener('click', () => {
-        mainInput.value = item.text;
-        hideSuggestions();
-        executeSearchOrAction();
-      });
-
-      suggestionsList.appendChild(li);
+      li.querySelector('.suggestion-text').textContent = item.text;
+      if (row) row.replaceWith(li);
+      else suggestionsList.appendChild(li);
     });
   }
 
+  suggestionsList.addEventListener('click', event => {
+    const row = event.target.closest('.suggestion-item');
+    if (!row) return;
+    const text = row.querySelector('.suggestion-text').textContent;
+    if (event.target.closest('.suggestion-delete-btn')) {
+      deleteSearchHistoryItem(text, event);
+      return;
+    }
+    mainInput.value = text;
+    hideSuggestions();
+    executeSearchOrAction();
+  });
+
   // 4. 输入框状态检测与交互
-  function handleInputChange() {
+  function handleInputChange(event) {
+    shortcutStrip.refresh();
+    if (composing || event?.isComposing) return;
     const value = mainInput.value;
     if (value.trim().length > 0) {
       sendBtn.classList.add('active');
@@ -456,15 +498,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       sendBtn.classList.remove('active');
     }
 
-    if (value.startsWith('/')) {
+    if (value.trimStart().startsWith('/')) {
       hideSuggestions();
-      const keyword = value.slice(1).toLowerCase().trim();
-      filteredCommands = COMMANDS.filter(c => 
-        c.cmd.toLowerCase().includes(keyword) || 
-        c.name.toLowerCase().includes(keyword) ||
-        c.desc.toLowerCase().includes(keyword)
-      );
-      renderPaletteList();
+      const command = value.trimStart().toLowerCase().split(/\s+/, 1)[0];
+      const exact = COMMANDS.find(c => c.cmd === command);
+      const keyword = command.slice(1);
+      filteredCommands = exact ? [exact] : COMMANDS.filter(c =>
+        [c.cmd, c.name, c.desc].some(field => field.toLowerCase().includes(keyword)));
       showPalette();
     } else {
       hidePalette();
@@ -473,20 +513,34 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   mainInput.addEventListener('input', handleInputChange);
-
-  mainInput.addEventListener('focus', () => {
-    if (mainInput.value.startsWith('/')) {
-      showPalette();
-    } else {
-      updateSuggestionsView();
-    }
+  mainInput.addEventListener('compositionstart', () => {
+    composing = true;
+    hidePalette();
+    hideSuggestions();
+  });
+  mainInput.addEventListener('compositionend', () => {
+    composing = false;
+    if (document.activeElement === mainInput) handleInputChange();
+  });
+  mainInput.addEventListener('focus', handleInputChange);
+  mainInput.addEventListener('blur', () => {
+    if (suggestionsList.inert) hideSuggestions();
+    else cancelPendingSuggestions();
   });
 
   // 5. 斜杠面板渲染
+  let renderedCommands;
   function renderPaletteList() {
+    if (renderedCommands?.length === filteredCommands.length &&
+        filteredCommands.every((cmd, index) => cmd === renderedCommands[index])) {
+      paletteList.querySelector('.selected')?.classList.remove('selected');
+      paletteList.children[selectedPaletteIndex]?.classList.toggle('selected', !!filteredCommands.length);
+      return;
+    }
+    renderedCommands = filteredCommands;
     paletteList.innerHTML = '';
     if (filteredCommands.length === 0) {
-      paletteList.innerHTML = `<li style="padding: 16px; text-align: center; color: var(--text-tertiary); font-size: 13px;">未找到匹配妙招指令</li>`;
+      paletteList.innerHTML = `<li style="padding: 16px; text-align: center; color: var(--text-tertiary); font-size: 13px;">未找到匹配的快捷指令</li>`;
       return;
     }
 
@@ -517,6 +571,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     selectedPaletteIndex = 0;
     renderPaletteList();
     slashPalette.classList.remove('hidden');
+    paletteList.scrollTop = 0;
   }
 
   function hidePalette() {
@@ -556,7 +611,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // 6. 搜索执行逻辑
-  function executeSearchOrAction() {
+  async function executeSearchOrAction() {
+    if (composing) return;
     const text = mainInput.value.trim();
     if (!text) {
       mainInput.focus();
@@ -569,60 +625,57 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
-    // 如果是以 / 开头的命令，如 "/bili 柯南" 或仅有 "/bili"
+    // 面板收起后，完整命令仍可用回车执行
     if (text.startsWith('/')) {
-      const parts = text.split(/\s+/);
-      const cmdStr = parts[0].toLowerCase();
-      const matched = COMMANDS.find(c => c.cmd.toLowerCase() === cmdStr);
+      const command = text.split(/\s+/, 1)[0].toLowerCase();
+      const matched = COMMANDS.find(c => c.cmd === command);
       if (matched) {
-        const query = parts.slice(1).join(' ').trim();
-        const isDirectSystemCmd = ['/bm', '/hist', '/ext', '/dl'].includes(matched.cmd);
-        if (isDirectSystemCmd || query) {
-          matched.action(query);
-          return;
-        } else {
-          // 仅有指令名无搜索词时，补全空格并聚焦，提示用户继续输入
-          mainInput.value = `${matched.cmd} `;
-          mainInput.focus();
-          const len = mainInput.value.length;
-          mainInput.setSelectionRange(len, len);
-          handleInputChange();
-          return;
-        }
+        executeCommandItem(matched);
+        return;
       }
     }
 
-    // 记录到历史并收起浮层
-    addSearchHistoryItem(text);
+    // 页面跳转前完成历史写入，避免销毁页面时丢失尚未取得锁的操作
+    const targetUrl = webAddress(text) || getActiveEngineExecutor().url(text);
     hideSuggestions();
-
-    // 如果用户输入的是合法网址（包含协议或常见域名后缀）
-    const isUrl = /^(https?:\/\/)?([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(\/.*)?$/.test(text);
-    if (isUrl) {
-      const targetUrl = text.startsWith('http://') || text.startsWith('https://') ? text : `https://${text}`;
-      window.location.href = targetUrl;
-      return;
-    }
-
-    // 默认使用当前选中的引擎进行常规搜索
-    const engine = getActiveEngineExecutor();
-    window.location.href = engine.url(text);
+    await addSearchHistoryItem(text).catch(error => console.warn('History write error:', error));
+    window.location.href = targetUrl;
   }
+
+  function highlightOption(list, index) {
+    shortcutStrip.refresh();
+    list.querySelector('.selected')?.classList.remove('selected');
+    const option = list.children[index];
+    option.classList.add('selected');
+    option.scrollIntoView({ block: 'nearest' });
+  }
+
+  // 缩放窗口或切换快捷栏时，列表可用高度会变，键盘选中项仍需可见
+  const listObserver = new ResizeObserver(entries => {
+    for (const { target, contentRect } of entries) {
+      if (contentRect.height > 0 && !target.inert) {
+        target.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  });
+  listObserver.observe(paletteList);
+  listObserver.observe(suggestionsList);
 
   // 键盘快捷控制
   mainInput.addEventListener('keydown', (e) => {
+    if (composing || isComposing(e)) return;
     // /面板展开时的上下方向键与回车切换
     if (!slashPalette.classList.contains('hidden') && filteredCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         selectedPaletteIndex = (selectedPaletteIndex + 1) % filteredCommands.length;
-        renderPaletteList();
+        highlightOption(paletteList, selectedPaletteIndex);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         selectedPaletteIndex = (selectedPaletteIndex - 1 + filteredCommands.length) % filteredCommands.length;
-        renderPaletteList();
+        highlightOption(paletteList, selectedPaletteIndex);
         return;
       }
       if (e.key === 'Escape') {
@@ -642,14 +695,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         e.preventDefault();
         selectedSuggestionIndex = (selectedSuggestionIndex + 1) % currentSuggestions.length;
         mainInput.value = currentSuggestions[selectedSuggestionIndex].text;
-        renderSuggestionsList();
+        cancelPendingSuggestions();
+        highlightOption(suggestionsList, selectedSuggestionIndex);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        selectedSuggestionIndex = (selectedSuggestionIndex - 1 + currentSuggestions.length) % currentSuggestions.length;
+        selectedSuggestionIndex = selectedSuggestionIndex <= 0 ? currentSuggestions.length - 1 : selectedSuggestionIndex - 1;
         mainInput.value = currentSuggestions[selectedSuggestionIndex].text;
-        renderSuggestionsList();
+        cancelPendingSuggestions();
+        highlightOption(suggestionsList, selectedSuggestionIndex);
         return;
       }
       if (e.key === 'Escape') {
@@ -677,6 +732,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 全局快捷键
   document.addEventListener('keydown', (e) => {
+    if (composing || isComposing(e)) return;
     const isEditing = document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
 
     if (e.key === '/' && !isEditing) {
@@ -712,6 +768,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   engineSelectorChip.addEventListener('click', (e) => {
     e.stopPropagation();
+    hideSuggestions();
+    hidePalette();
     hideCustomEngineForm();
     engineMenu.classList.toggle('hidden');
     bentoMenu.classList.add('hidden');
@@ -740,13 +798,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (customEngineNameInput) customEngineNameInput.value = '';
       if (customEngineUrlInput) customEngineUrlInput.value = '';
     }
-    setTimeout(() => {
-      if (customEngineNameInput && !itemToEdit) {
-        customEngineNameInput.focus();
-      } else if (customEngineUrlInput) {
-        customEngineUrlInput.focus();
-      }
-    }, 50);
+    (itemToEdit ? customEngineUrlInput : customEngineNameInput).focus();
   }
 
   function hideCustomEngineForm() {
@@ -775,34 +827,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
-    let targetEngineId = '';
-    if (editingEngineId) {
-      const idx = customEngines.findIndex(c => c.id === editingEngineId);
-      if (idx !== -1) {
-        customEngines[idx].name = name;
-        customEngines[idx].url = url;
-        targetEngineId = editingEngineId;
-      }
-    } else {
-      targetEngineId = 'ce_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4);
-      customEngines.push({
-        id: targetEngineId,
-        name: name,
-        url: url
-      });
-    }
-
-    await StorageService.set('custom_engines', customEngines);
+    const id = editingEngineId || 'ce_' + crypto.randomUUID();
+    customEngines = await saveItem('custom_engines', { id, name, url }, !!editingEngineId);
     renderCustomEngines();
-    selectEngine(targetEngineId);
+    if (customEngines.some(engine => engine.id === id)) selectEngine(id);
+    else hideCustomEngineForm();
   }
 
   async function deleteCustomEngine(id) {
-    customEngines = customEngines.filter(c => c.id !== id);
-    await StorageService.set('custom_engines', customEngines);
-    if (currentActiveEngine === id) {
-      selectEngine('google');
-    }
+    const wasActive = currentActiveEngine === id;
+    customEngines = await StorageService.updateList('custom_engines', items => items.filter(c => c.id !== id));
+    if (wasActive) selectEngine('google');
     renderCustomEngines();
   }
 
@@ -829,6 +864,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (customEngineUrlInput) {
     customEngineUrlInput.addEventListener('keydown', (e) => {
+      if (isComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         saveCustomEngine();
@@ -838,6 +874,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (customEngineNameInput) {
     customEngineNameInput.addEventListener('keydown', (e) => {
+      if (isComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         if (customEngineUrlInput) customEngineUrlInput.focus();
@@ -846,10 +883,27 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // 8. Bento 自定义常用快捷站点管理
-  let customShortcuts = await StorageService.get('custom_shortcuts', []);
+  let customShortcuts = Array.isArray(settings.custom_shortcuts) ? settings.custom_shortcuts : [];
+  const shortcutStrip = initShortcutStrip(settings.shortcut_mode, () => customShortcuts, add => {
+    bentoBtn.click();
+    if (add) showBentoForm();
+  });
+  let renderedShortcuts;
+
+  function setShortcuts(items) {
+    if (items.length === customShortcuts.length && items.every((item, index) => {
+      const old = customShortcuts[index];
+      return item.id === old.id && item.name === old.name && item.url === old.url && item.icon === old.icon;
+    })) return;
+    customShortcuts = items;
+    shortcutStrip.refresh();
+    if (!bentoMenu.classList.contains('hidden')) renderBentoShortcuts();
+    else bentoGrid.replaceChildren();
+  }
 
   function renderBentoShortcuts() {
-    if (!bentoGrid) return;
+    if (renderedShortcuts === customShortcuts) return;
+    renderedShortcuts = customShortcuts;
     bentoGrid.innerHTML = '';
     if (customShortcuts.length === 0) {
       bentoGrid.classList.add('is-empty');
@@ -870,71 +924,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     bentoGrid.classList.remove('is-empty');
 
-    function getFaviconUrl(targetUrl) {
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
-        try {
-          const url = new URL(chrome.runtime.getURL('/_favicon/'));
-          url.searchParams.set('pageUrl', targetUrl);
-          url.searchParams.set('size', '64');
-          return url.toString();
-        } catch (e) {}
-      }
-      try {
-        const domain = new URL(targetUrl).hostname;
-        return `https://${domain}/favicon.ico`;
-      } catch (e) {
-        return '';
-      }
-    }
-
     let draggedShortcutId = null;
 
-    customShortcuts.forEach((item) => {
+    customShortcuts.forEach(item => {
       const el = document.createElement('div');
       el.className = 'bento-app-item';
       el.dataset.id = item.id;
       el.setAttribute('draggable', 'true');
-
-      let domain = '';
-      try {
-        domain = new URL(item.url).hostname;
-      } catch (e) {
-        domain = item.url.replace(/https?:\/\//, '').split('/')[0];
-      }
-      const firstChar = (item.name || domain || '?').charAt(0).toUpperCase();
-      const customIcon = (item.icon || '').trim();
-
-      let iconContent = '';
-      if (customIcon) {
-        const isEmojiOrText = !/^https?:\/\//i.test(customIcon) && !/^data:image\//i.test(customIcon) && !customIcon.includes('/');
-        if (isEmojiOrText) {
-          iconContent = `<span class="bento-custom-emoji">${customIcon}</span>`;
-        } else {
-          iconContent = `
-            <img src="${customIcon}" alt="${item.name}" draggable="false" />
-            <span class="bento-fallback-icon" style="display:none;">${firstChar}</span>
-          `;
-        }
-      } else {
-        const faviconSrc = getFaviconUrl(item.url);
-        iconContent = `
-          <img src="${faviconSrc}" alt="${item.name}" draggable="false" />
-          <span class="bento-fallback-icon" style="display:none;">${firstChar}</span>
-        `;
-      }
-
       el.innerHTML = `
         <div class="bento-item-actions">
           <button type="button" class="bento-item-btn edit" title="编辑" aria-label="编辑">✎</button>
           <button type="button" class="bento-item-btn delete" title="删除" aria-label="删除">✕</button>
         </div>
-        <a href="${item.url}" target="_blank" class="bento-app-link" draggable="false">
-          <div class="bento-app-icon">
-            ${iconContent}
-          </div>
-          <span class="bento-app-name" title="${item.name}">${item.name}</span>
-        </a>
       `;
+      el.append(createShortcutLink(item));
 
       // 拖拽排序事件监听
       el.addEventListener('dragstart', (e) => {
@@ -965,14 +968,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         el.classList.remove('drag-over');
         if (!draggedShortcutId || draggedShortcutId === item.id) return;
 
-        const fromIndex = customShortcuts.findIndex(s => s.id === draggedShortcutId);
-        const toIndex = customShortcuts.findIndex(s => s.id === item.id);
-        if (fromIndex !== -1 && toIndex !== -1) {
-          const [moved] = customShortcuts.splice(fromIndex, 1);
-          customShortcuts.splice(toIndex, 0, moved);
-          await StorageService.set('custom_shortcuts', customShortcuts);
-          renderBentoShortcuts();
-        }
+        const sourceId = draggedShortcutId;
+        setShortcuts(await StorageService.updateList('custom_shortcuts',
+          items => moveItem(items, sourceId, item.id)));
       });
 
       el.addEventListener('dragend', () => {
@@ -981,29 +979,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           itemEl.classList.remove('is-dragging', 'drag-over');
         });
       });
-
-      // 通用级联降级策略
-      const img = el.querySelector('img');
-      const fallback = el.querySelector('.bento-fallback-icon');
-      if (img && fallback) {
-        img.addEventListener('error', () => {
-          // 阶梯 1: 尝试高清 CDN
-          if (domain && !img.dataset.stageDdg) {
-            img.dataset.stageDdg = 'true';
-            img.src = `https://icons.duckduckgo.com/ip3/${domain}.ico`;
-            return;
-          }
-          // 阶梯 2: 尝试目标站点根目录原装 favicon.ico
-          if (domain && !img.dataset.stageRootIco) {
-            img.dataset.stageRootIco = 'true';
-            img.src = `https://${domain}/favicon.ico`;
-            return;
-          }
-          // 最终兜底: 显示首字母徽章
-          img.style.display = 'none';
-          fallback.style.display = 'flex';
-        });
-      }
 
       // 编辑与删除按钮事件
       const editBtn = el.querySelector('.bento-item-btn.edit');
@@ -1073,34 +1048,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
-    const iconVal = shortcutIconInput ? shortcutIconInput.value.trim() : '';
-
-    if (editingShortcutId) {
-      const idx = customShortcuts.findIndex(s => s.id === editingShortcutId);
-      if (idx !== -1) {
-        customShortcuts[idx].name = name;
-        customShortcuts[idx].url = rawUrl;
-        customShortcuts[idx].icon = iconVal;
-      }
-    } else {
-      const newShortcut = {
-        id: 'sc_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-        name: name,
-        url: rawUrl,
-        icon: iconVal
-      };
-      customShortcuts.push(newShortcut);
-    }
-
-    await StorageService.set('custom_shortcuts', customShortcuts);
-    renderBentoShortcuts();
+    const item = {
+      id: editingShortcutId || 'sc_' + crypto.randomUUID(),
+      name, url: rawUrl, icon: shortcutIconInput.value.trim()
+    };
+    setShortcuts(await saveItem('custom_shortcuts', item, !!editingShortcutId));
     hideBentoForm();
   }
 
   async function removeShortcut(id) {
-    customShortcuts = customShortcuts.filter(s => s.id !== id);
-    await StorageService.set('custom_shortcuts', customShortcuts);
-    renderBentoShortcuts();
+    setShortcuts(await StorageService.updateList('custom_shortcuts', items => items.filter(s => s.id !== id)));
   }
 
   if (bentoAddToggleBtn) {
@@ -1130,6 +1087,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (shortcutUrlInput) {
     shortcutUrlInput.addEventListener('keydown', (e) => {
+      if (isComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         saveShortcut();
@@ -1138,6 +1096,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   if (shortcutNameInput) {
     shortcutNameInput.addEventListener('keydown', (e) => {
+      if (isComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         shortcutUrlInput.focus();
@@ -1146,6 +1105,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   if (shortcutIconInput) {
     shortcutIconInput.addEventListener('keydown', (e) => {
+      if (isComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         saveShortcut();
@@ -1153,12 +1113,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  renderBentoShortcuts();
-
   // 点击展开/收起 Bento 面板
   bentoBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    hideSuggestions();
+    hidePalette();
     bentoMenu.classList.toggle('hidden');
+    if (!bentoMenu.classList.contains('hidden')) renderBentoShortcuts();
     engineMenu.classList.add('hidden');
     themeSettings.classList.add('hidden');
   });
@@ -1168,6 +1129,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 10. 右下角个性化与主题面板
   themeToggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    hideSuggestions();
+    hidePalette();
     themeSettings.classList.toggle('hidden');
     engineMenu.classList.add('hidden');
     bentoMenu.classList.add('hidden');
@@ -1193,6 +1156,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+
+  // 同步其他新标签页的变更，不把收到的偏好再次写回
+  StorageService.subscribe(changes => {
+    if ('theme_mode' in changes) {
+      darkModeSwitch.checked = changes.theme_mode === 'dark';
+      if (changes.theme_mode !== ThemeManager.currentMode) {
+        ThemeManager.applyMode(changes.theme_mode || 'light', false);
+      }
+    }
+    if ('theme_accent' in changes && changes.theme_accent !== ThemeManager.currentAccent) {
+      ThemeManager.applyAccent(changes.theme_accent || '#ff6e26', false);
+    }
+    if ('shortcut_mode' in changes) shortcutStrip.setMode(changes.shortcut_mode);
+    if ('custom_shortcuts' in changes) setShortcuts(changes.custom_shortcuts || []);
+    if ('custom_engines' in changes) {
+      customEngines = changes.custom_engines || [];
+      renderCustomEngines();
+    }
+    if ('default_engine' in changes || 'custom_engines' in changes) {
+      const engine = changes.default_engine ?? currentActiveEngine;
+      if (engine !== currentActiveEngine || !ENGINES[engine]) hideSuggestions();
+      updateEngineDisplay(engine);
+      ThemeManager.defaultEngine = currentActiveEngine;
+    }
+    if ('enable_online_suggestions' in changes || 'enable_search_history' in changes) {
+      enableSearchSuggestions = changes.enable_online_suggestions ?? enableSearchSuggestions;
+      enableSearchHistory = changes.enable_search_history ?? enableSearchHistory;
+      searchSuggestionsSwitch.checked = enableSearchSuggestions;
+      searchHistorySwitch.checked = enableSearchHistory;
+      hideSuggestions();
+    }
+    if ('search_history' in changes) {
+      searchHistory = Array.isArray(changes.search_history) ? changes.search_history : [];
+      refreshVisibleHistory();
+    }
+  });
 
   // 11. 全局点击外部区域自动收起弹出层 (Light Dismiss)
   document.addEventListener('click', (e) => {

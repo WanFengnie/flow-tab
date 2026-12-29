@@ -99,6 +99,11 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="panel-space">
+      <nav id="shortcutStrip" class="shortcut-strip" aria-label="常用站点" hidden></nav>
+      <div class="panel-stack">
       <div class="popover-card slash-palette-popover hidden" id="slashPalette">
         <div class="palette-header">
           <span>快捷指令</span>
@@ -209,6 +214,7 @@
         <!-- 常用站点动态网格 -->
         <div class="bento-grid" id="bentoGrid"></div>
       </div>
+      </div>
     </div>
   </main>
 
@@ -266,14 +272,30 @@
       </div>
     </div>
 
-    <div class="settings-switch-row">
-      <label for="searchSuggestionsSwitch">搜索联想与历史记录</label>
-      <input type="checkbox" id="searchSuggestionsSwitch" aria-describedby="suggestionInfo" checked style="cursor: pointer; transform: scale(1.15);">
-    </div>
-    <div id="suggestionInfo">开启后，当前选用的 Google、百度或必应会收到输入内容，GitHub 和自定义引擎只显示本地历史</div>
+    <fieldset class="shortcut-settings">
+      <legend class="settings-group-title">快捷站点展示</legend>
+      <div class="mode-options">
+        <label><input type="radio" name="shortcutMode" value="minimal" checked>极简</label>
+        <label><input type="radio" name="shortcutMode" value="quick">快捷</label>
+        <label><input type="radio" name="shortcutMode" value="auto">自动</label>
+      </div>
+      <p id="shortcutModeHint">点击搜索框左下角的图标查看站点</p>
+    </fieldset>
 
     <div class="settings-switch-row">
-      <span>暗黑深色模式</span>
+      <label for="searchSuggestionsSwitch">联网搜索联想</label>
+      <input type="checkbox" id="searchSuggestionsSwitch" aria-describedby="suggestionInfo" checked style="cursor: pointer; transform: scale(1.15);">
+    </div>
+
+    <div id="suggestionInfo">开启后，当前选用的 Google、百度或必应会收到输入内容，其他搜索引擎不请求联网联想</div>
+
+    <div class="settings-switch-row">
+      <label for="searchHistorySwitch">记住并显示搜索历史</label>
+      <input type="checkbox" id="searchHistorySwitch" checked style="cursor: pointer; transform: scale(1.15);">
+    </div>
+
+    <div class="settings-switch-row">
+      <label for="darkModeSwitch">暗黑深色模式</label>
       <input type="checkbox" id="darkModeSwitch" style="cursor: pointer; transform: scale(1.15);">
     </div>
   </div>
@@ -282,6 +304,7 @@
   <script src="js/storage.js"></script>
   <script src="js/commands.js"></script>
   <script src="js/theme.js"></script>
+  <script src="js/shortcuts.js"></script>
   <script src="js/newtab.js"></script>
 </body>
 </html>

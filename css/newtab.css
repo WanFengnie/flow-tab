@@ -89,8 +89,8 @@ body {
   top: 36%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: 900px;
-  height: 900px;
+  width: clamp(680px, 40vw + 354px, 1150px);
+  aspect-ratio: 1;
   border-radius: 50%;
   pointer-events: none;
   z-index: 1;
@@ -101,7 +101,19 @@ body {
     transparent 68%
   );
   animation: ambientPulse 9s ease-in-out infinite alternate;
-  will-change: transform, opacity;
+}
+
+.ambient-glow-wrapper::after {
+  content: "";
+  position: absolute;
+  inset: 12%;
+  background: inherit;
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+}
+
+body:has(#mainInput:focus) .ambient-glow-wrapper::after {
+  opacity: 0.24;
 }
 
 /* 顶部与角部浮动按钮 */
@@ -142,29 +154,35 @@ body {
 
 /* 主内容容器 */
 .main-viewport {
+  /* 按窗口宽度调整细节，横向窄条窗口同时受高度约束 */
+  --layout-unit: min(1vw, 2dvh);
+  --card-inset: clamp(16px, 1vw + 6px, 26px);
+  /* 矮窗口优先给列表留空间，仍给紧凑搜索框和上边距预留 110px */
+  --panel-min: min(208px, 25dvh + 76px, 100dvh - 110px);
   position: relative;
   z-index: 10;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, clamp(600px, 30vw + 310px, 880px));
+  grid-template-rows: minmax(0, 1fr) auto minmax(var(--panel-min), 1fr);
   justify-content: center;
-  padding: 24px;
-  min-height: calc(100vh - 80px);
+  padding: clamp(0px, 100dvh - 544px, 118px) clamp(12px, 5vw, 24px) 0;
 }
 
 /* Logo */
 .brand-hero {
+  grid-row: 1;
+  align-self: end;
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-bottom: 34px;
+  margin-bottom: clamp(8px, 16dvh - 47px, clamp(24px, 1.5vw + 14px, 42px));
   animation: fadeInDown 0.6s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .brand-symbol {
-  width: 84px;
-  height: 84px;
+  width: min(clamp(72px, 3 * var(--layout-unit) + 43px, 100px), 100dvh - 274px);
+  aspect-ratio: 1;
   cursor: pointer;
   animation: logoFloat 7s ease-in-out infinite alternate;
   filter: drop-shadow(0 10px 22px var(--accent-glow, rgba(255, 110, 38, 0.25)));
@@ -178,8 +196,9 @@ body {
 
 /* 核心输入搜索卡片容器 */
 .omnibar-card-container {
+  grid-row: 2;
+  min-width: 0;
   width: 100%;
-  max-width: 720px;
   position: relative;
   animation: fadeInUp 0.5s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -187,18 +206,18 @@ body {
 .omnibar-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 28px;
+  border-radius: clamp(24px, var(--layout-unit) + 14px, 32px);
   box-shadow: var(--shadow-card);
-  padding: 16px 20px 14px 20px;
+  padding-block: clamp(14px, var(--layout-unit) + 2px, 22px) clamp(12px, var(--layout-unit), 19px);
+  padding-inline: var(--card-inset);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  transition: box-shadow 0.25s ease, border-color 0.25s ease, transform 0.25s ease;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  gap: clamp(10px, 0.9 * var(--layout-unit), 16px);
+  transition: box-shadow 200ms ease-out, border-color 180ms ease-out, translate 180ms ease-out;
 }
 
 .omnibar-card:focus-within {
+  translate: 0 -2px;
   border-color: var(--border-focus);
   box-shadow: var(--shadow-floating), 0 0 0 3px var(--accent-light);
 }
@@ -214,11 +233,12 @@ body {
 
 .omnibar-input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
   background: transparent;
   font-family: inherit;
-  font-size: 16px;
+  font-size: clamp(16px, 0.36 * var(--layout-unit) + 11px, 18px);
   font-weight: 450;
   color: var(--text-primary);
   line-height: 1.4;
@@ -284,6 +304,7 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: min(240px, 100vw - 190px);
   padding: 6px 12px;
   background: transparent;
   border: 1px solid transparent;
@@ -297,6 +318,12 @@ body {
   outline: none;
 }
 
+#engineChipName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .engine-selector-chip:hover {
   background: var(--btn-icon-hover);
   color: var(--text-primary);
@@ -305,10 +332,15 @@ body {
 
 
 .engine-selector-chip .dropdown-arrow {
+  transition: transform 150ms ease-out;
   width: 12px;
   height: 12px;
   margin-left: 2px;
   opacity: 0.7;
+}
+
+.main-viewport:has(#engineMenu:not(.hidden)) .dropdown-arrow {
+  transform: rotate(180deg);
 }
 
 /* 发送/回车圆钮 */
@@ -343,17 +375,32 @@ body {
   transform: scale(0.94);
 }
 
-/* 悬浮弹出层通用基类 */
+/* 剩余空间由网格分配，面板在自己的区域内滚动 */
+.panel-space {
+  grid-row: 3;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-stack {
+  --panel-room: calc(100% - 24px);
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
 .popover-card {
   position: absolute;
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
   box-shadow: var(--shadow-floating);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
   z-index: 50;
-  animation: popoverIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  overscroll-behavior: contain;
+  transform-origin: top center;
+  animation: popoverIn 160ms cubic-bezier(0.2, 0, 0, 1);
   overflow: hidden;
 }
 
@@ -361,9 +408,10 @@ body {
 .search-suggestions-popover {
   left: 0;
   right: 0;
-  top: calc(100% + 10px);
+  top: 6px;
+  animation-name: suggestionIn;
   padding: 8px;
-  max-height: 420px;
+  max-height: min(420px, var(--panel-room));
   display: flex;
   flex-direction: column;
 }
@@ -390,7 +438,16 @@ body {
   gap: 2px;
 }
 
+.suggestions-list[inert] .suggestion-item {
+  background: linear-gradient(var(--btn-icon-hover), var(--btn-icon-hover)) 52px center / 28% 10px no-repeat;
+}
+
+.suggestions-list[inert] .suggestion-item > * {
+  visibility: hidden;
+}
+
 .suggestion-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -486,9 +543,10 @@ body {
 .slash-palette-popover {
   left: 0;
   right: 0;
-  top: calc(100% + 10px);
+  top: 6px;
+  animation: none;
   padding: 8px;
-  max-height: 380px;
+  max-height: min(380px, var(--panel-room));
   display: flex;
   flex-direction: column;
 }
@@ -595,10 +653,12 @@ body {
 
 /* 引擎/模型切换下拉菜单 */
 .engine-menu-popover {
-  right: 20px;
-  top: calc(100% + 8px);
+  right: var(--card-inset);
+  top: 8px;
+  transform-origin: top right;
   width: 260px;
-  max-height: 480px;
+  max-width: calc(100% - var(--card-inset));
+  max-height: min(480px, var(--panel-room));
   overflow-y: auto;
   padding: 6px;
 }
@@ -837,9 +897,13 @@ body {
 
 /* 常用捷径应用网格卡片 */
 .bento-popover {
-  left: 20px;
-  top: calc(100% + 8px);
+  left: var(--card-inset);
+  top: 8px;
+  transform-origin: top left;
   width: 380px;
+  max-width: calc(100% - var(--card-inset));
+  max-height: var(--panel-room);
+  overflow-y: auto;
   padding: 16px;
 }
 
@@ -1091,6 +1155,7 @@ body {
 .bento-app-icon {
   width: 44px;
   height: 44px;
+  font-size: 20px;
   border-radius: 12px;
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
@@ -1138,20 +1203,25 @@ body {
   bottom: 80px;
   right: 24px;
   width: 320px;
-  max-height: calc(100vh - 96px);
+  max-width: calc(100vw - 48px);
+  max-height: calc(100dvh - 96px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  transform-origin: bottom right;
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
   box-shadow: var(--shadow-floating);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
   padding: 18px;
   z-index: 100;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  animation: popoverIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: popoverIn 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.theme-settings-popover > * {
+  flex-shrink: 0;
 }
 
 #suggestionInfo {
@@ -1365,6 +1435,151 @@ body {
   justify-content: space-between;
   font-size: 13px;
   color: var(--text-primary);
+}
+
+@media (max-width: 460px) {
+  .bento-popover, .engine-menu-popover {
+    max-width: 100%;
+  }
+  .bento-popover { left: 0; }
+  .engine-menu-popover { right: 0; }
+  .bento-grid { grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); }
+}
+
+/* 紧凑窗口里给浮层让出右下角，展开时搜索框不换位置 */
+@media (max-width: 880px) {
+  .bottom-right-btn { top: 14px; bottom: auto; right: 14px; }
+  .theme-settings-popover {
+    top: 68px;
+    bottom: auto;
+    right: 14px;
+    max-width: calc(100vw - 28px);
+    max-height: calc(100dvh - 80px);
+    transform-origin: top right;
+  }
+}
+
+@media (max-height: 330px) {
+  .brand-hero { display: none; }
+  .suggestions-header, .palette-header { display: none; }
+}
+
+@media (max-height: 360px) and (max-width: 880px) {
+  /* 搜索框接近右上角时，逐渐给设置按钮让出空间 */
+  .main-viewport { margin-right: min(48px, 432px - 120dvh); }
+  .engine-selector-chip { max-width: calc(100vw - 210px); }
+}
+
+@media (max-width: 400px) {
+  .palette-desc, .palette-shortcut-badge { display: none; }
+  .palette-header span:last-child, .suggestions-header span:last-child { display: none; }
+  .bento-grid { gap: 6px; }
+  .color-palette-options { gap: 6px; }
+}
+
+.shortcut-settings {
+  border: 0;
+  min-width: 0;
+}
+
+.mode-options {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--btn-icon-hover);
+  border-radius: 12px;
+}
+
+.mode-options label {
+  flex: 1;
+  position: relative;
+  text-align: center;
+  font-size: 13px;
+  padding: 6px 0;
+  border-radius: 9px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.mode-options input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.mode-options label:has(:checked) {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.mode-options label:has(:focus-visible),
+.shortcut-strip :focus-visible {
+  outline: 2px solid var(--accent-color);
+}
+
+#shortcutModeHint {
+  margin-top: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.shortcut-strip {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 4px;
+  animation: shortcutIn 160ms ease-out;
+}
+
+.shortcut-strip[hidden],
+.panel-space:has(:is(.engine-menu-popover, .bento-popover):not(.hidden)) .shortcut-strip {
+  display: none;
+}
+
+.shortcut-strip > * {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  width: min(clamp(80px, 4vw + 31px, 104px), 25%);
+  border-radius: 16px;
+  padding: 9px 0;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.shortcut-strip > :hover {
+  transform: translateY(-2px);
+  background: var(--btn-icon-hover);
+}
+
+.shortcut-strip .bento-app-icon {
+  border-radius: 14px;
+}
+
+.shortcut-strip .bento-app-name {
+  max-width: min(76px, 100%);
+}
+
+.shortcut-strip .shortcut-more .bento-app-icon {
+  color: var(--text-secondary);
+  font-size: 18px;
+}
+
+.panel-space.compact:has(.popover-card:not(.hidden)) .shortcut-strip,
+.panel-space.compact .palette-desc,
+.panel-space.tiny :is(.shortcut-strip, .palette-header, .suggestions-header) {
+  display: none;
+}
+
+.panel-space.compact .palette-item {
+  padding-block: 6px;
 }
 
 /* 隐藏辅助类 */
